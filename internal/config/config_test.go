@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // 環境変数は.markerより優先されるため、明示OFFなら必ずOFFになります。
@@ -50,5 +51,22 @@ func TestDefaultServerBindsLoopback(t *testing.T) {
 	t.Setenv("AGENT_MONITOR_ADDR", "0.0.0.0:8080")
 	if addr := Load(t.TempDir()).Addr; addr != "0.0.0.0:8080" {
 		t.Fatalf("explicit address ignored: %s", addr)
+	}
+}
+
+// タイムアウトは分単位で設定でき、0は無効、不正値は既定値に戻します。
+func TestRunningTimeout(t *testing.T) {
+	cases := map[string]time.Duration{
+		"":    DefaultRunningTimeout,
+		"45":  45 * time.Minute,
+		"0":   0,
+		"-1":  DefaultRunningTimeout,
+		"abc": DefaultRunningTimeout,
+	}
+	for value, want := range cases {
+		t.Setenv(RunningTimeoutEnv, value)
+		if got := RunningTimeout(); got != want {
+			t.Fatalf("%q: got %v, want %v", value, got, want)
+		}
 	}
 }

@@ -100,11 +100,11 @@
                 class="help-tip"
                 type="button"
                 aria-label="実行中の説明"
-                data-help="まだ完了していないタスクの件数です。同じタスクの成功または失敗イベントが届くと、この件数から外れます。"
+                data-help="まだ完了していないタスクの件数です。同じタスクの成功または失敗イベントが届くと、この件数から外れます。一定時間（既定120分）更新がないタスクはタイムアウト（強制終了）として外れます。"
               >?</button>
             </span>
             <strong id="metric-running">0</strong>
-            <small>進行中のタスク</small>
+            <small id="running-note">進行中のタスク</small>
           </article>
           <article class="metric-card failed">
             <span>失敗</span>
@@ -144,6 +144,7 @@
               <div class="segmented" aria-label="status filter">
                 <button class="filter active" type="button" data-filter="all">すべて</button>
                 <button class="filter" type="button" data-filter="running">実行中</button>
+                <button class="filter" type="button" data-filter="timeout">タイムアウト</button>
                 <button class="filter" type="button" data-filter="failed">失敗</button>
               </div>
             </div>

@@ -1,6 +1,7 @@
 import importlib
 import json
 import os
+import time
 from unittest.mock import Mock
 
 
@@ -106,3 +107,59 @@ def test_normalize_tool_details_removes_blanks_and_duplicates():
 
     assert app.normalize_tool_details("rg, go test, rg, ") == ["rg", "go test"]
     assert app.normalize_tool_details(["curl", "curl", "npm run build"]) == ["curl", "npm run build"]
+
+
+# モデル名を保存してスナップショットで返し、未送信の古いデータは空文字で返します。
+def test_model_persisted_and_returned(monkeypatch):
+    app = importlib.import_module("app")
+    table = Mock()
+    monkeypatch.setattr(app, "table_for_agent", lambda agent: (table, None))
+    result = app.create_event({"body": json.dumps({"title": "example", "model": " gpt-5-codex "})})
+    assert result["statusCode"] == 201
+    item = table.put_item.call_args.kwargs["Item"]
+    assert item["model"] == "gpt-5-codex"
+    legacy = dict(item, sk="1#legacy", id="legacy")
+    del legacy["model"]
+    table.query.return_value = {"Items": [item, legacy]}
+    events = json.loads(app.get_snapshot({})["body"])["events"]
+    assert [event["model"] for event in events] == ["gpt-5-codex", ""]
+
+
+# 更新が途絶えた実行中タスクだけをタイムアウト扱いにし、保存データは書き換えません。
+def test_running_timeout(monkeypatch):
+    app = importlib.import_module("app")
+    monkeypatch.setenv("RUNNING_TIMEOUT_MINUTES", "120")
+    now = 1_800_000_000
+    iso = lambda seconds: time.strftime("%Y-%m-%dT%H:%M:%S.123456789Z", time.gmtime(now - seconds))
+    items = [
+        {"sk": "1", "id": "stale", "type": "task", "status": "running", "title": "stale", "taskId": "t1", "createdAt": iso(3 * 3600)},
+        {"sk": "2", "id": "orphan", "type": "task", "status": "running", "title": "orphan", "createdAt": iso(3 * 3600)},
+        {"sk": "3", "id": "active", "type": "task", "status": "running", "title": "active", "taskId": "t2", "createdAt": iso(3 * 3600)},
+        {"sk": "4", "id": "progress", "type": "tool", "status": "info", "title": "progress", "taskId": "t2", "createdAt": iso(600)},
+        {"sk": "5", "id": "done-start", "type": "task", "status": "running", "title": "done", "taskId": "t3", "createdAt": iso(5 * 3600)},
+        {"sk": "6", "id": "done", "type": "task", "status": "success", "title": "done", "taskId": "t3", "createdAt": iso(4 * 3600)},
+    ]
+    table = Mock()
+    table.query.return_value = {"Items": items}
+    monkeypatch.setattr(app, "table_for_agent", lambda agent: (table, None))
+    monkeypatch.setattr(app.time, "time", lambda: now)
+    body = json.loads(app.get_snapshot({})["body"])
+    assert body["summary"]["runningTasks"] == 1
+    assert body["summary"]["timedOutTasks"] == 2
+    assert body["summary"]["runningTimeoutMinutes"] == 120
+    assert {e["id"] for e in body["events"] if e["timedOut"]} == {"stale", "orphan"}
+    table.put_item.assert_not_called()
+    table.update_item.assert_not_called()
+
+    monkeypatch.setenv("RUNNING_TIMEOUT_MINUTES", "0")
+    body = json.loads(app.get_snapshot({})["body"])
+    assert body["summary"]["runningTasks"] == 3
+    assert body["summary"]["timedOutTasks"] == 0
+
+
+# 不正なタイムアウト設定は既定値に戻します。
+def test_running_timeout_minutes_fallback(monkeypatch):
+    app = importlib.import_module("app")
+    for value, want in [("", 120), ("30", 30), ("0", 0), ("-5", 120), ("abc", 120)]:
+        monkeypatch.setenv("RUNNING_TIMEOUT_MINUTES", value)
+        assert app.running_timeout_minutes() == want

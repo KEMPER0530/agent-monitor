@@ -2,6 +2,7 @@ let currentFilter = "all";
 let currentAgent = "codex";
 let currentSnapshot = null;
 let refreshTimer;
+let timeoutMinutes = 0;
 // byId はDOM取得失敗を早めに検知して、描画崩れの原因を追いやすくします。
 const byId = (id) => {
     const element = document.getElementById(id);
@@ -175,6 +176,9 @@ function decodeJwtPayload(token) {
 function render(snapshot) {
     byId("metric-events").textContent = String(snapshot.summary.totalEvents);
     byId("metric-running").textContent = String(snapshot.summary.runningTasks);
+    const timedOut = snapshot.summary.timedOutTasks ?? 0;
+    byId("running-note").textContent = timedOut > 0 ? `進行中のタスク（タイムアウト ${timedOut}件）` : "進行中のタスク";
+    timeoutMinutes = snapshot.summary.runningTimeoutMinutes ?? 0;
     byId("metric-failed").textContent = String(snapshot.summary.failedEvents);
     byId("metric-questions").textContent = String(snapshot.summary.openQuestions);
     byId("metric-cost").textContent = `$${snapshot.summary.totalCostUsd.toFixed(4)}`;
@@ -212,6 +216,8 @@ function renderEvents(events) {
             latest.set(`${event.agent || ""}:${event.taskId}`, event.status);
     }
     const displayStatus = (event) => {
+        if (event.timedOut)
+            return "timeout";
         if (event.type !== "task" || event.status !== "running" || !event.taskId)
             return event.status;
         return latest.get(`${event.agent || ""}:${event.taskId}`) || event.status;
@@ -248,9 +254,14 @@ function eventRow(event, displayStatus = event.status) {
     title.textContent = event.title;
     const badge = document.createElement("span");
     badge.className = "status-badge";
-    badge.textContent = event.status === "running" && displayStatus !== "running"
-        ? `${displayStatus === "success" ? "完了済み" : statusLabel(displayStatus)}（開始記録）`
-        : statusLabel(event.status);
+    badge.textContent = displayStatus === "timeout"
+        ? "タイムアウト（強制終了）"
+        : event.status === "running" && displayStatus !== "running"
+            ? `${displayStatus === "success" ? "完了済み" : statusLabel(displayStatus)}（開始記録）`
+            : statusLabel(event.status);
+    if (displayStatus === "timeout") {
+        badge.title = `${timeoutMinutes}分以上更新がないため、実行中から強制終了扱いにしました。保存データは変更していません。`;
+    }
     head.append(title, badge);
     const meta = document.createElement("p");
     meta.className = "event-meta";
@@ -311,7 +322,7 @@ async function deleteEvent(event, button) {
 function eventUsage(event) {
     const container = document.createElement("div");
     container.className = "event-usage";
-    container.append(usageChip("コスト", `$${(event.costUsd ?? 0).toFixed(4)}`), usageChip("トークン", (event.tokens ?? 0).toLocaleString()), usageChip("ツール", (event.toolCalls ?? 0).toLocaleString()));
+    container.append(usageChip("モデル", event.model?.trim() || "未送信"), usageChip("コスト", `$${(event.costUsd ?? 0).toFixed(4)}`), usageChip("トークン", (event.tokens ?? 0).toLocaleString()), usageChip("ツール", (event.toolCalls ?? 0).toLocaleString()));
     const toolDetails = normalizedToolDetails(event);
     if ((event.toolCalls ?? 0) > 0 || toolDetails.length > 0) {
         const details = document.createElement("details");
@@ -362,6 +373,7 @@ function statusLabel(status) {
         success: "成功",
         failed: "失敗",
         blocked: "停止中",
+        timeout: "タイムアウト",
     };
     return labels[status] || status;
 }

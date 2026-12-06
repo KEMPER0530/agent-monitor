@@ -36,6 +36,7 @@ type Event struct {
 	Title       string            `json:"title"`
 	Message     string            `json:"message,omitempty"`
 	Agent       string            `json:"agent,omitempty"`
+	Model       string            `json:"model,omitempty"`
 	TaskID      string            `json:"taskId,omitempty"`
 	CostUSD     float64           `json:"costUsd,omitempty"`
 	Tokens      int               `json:"tokens,omitempty"`
@@ -43,6 +44,8 @@ type Event struct {
 	ToolDetails []string          `json:"toolDetails,omitempty"`
 	Metadata    map[string]string `json:"metadata,omitempty"`
 	CreatedAt   time.Time         `json:"createdAt"`
+	// TimedOut は保存値ではなく、スナップショット作成時に「実行中のまま更新が途絶えた」と判定した結果です。
+	TimedOut bool `json:"timedOut,omitempty"`
 }
 
 // Snapshot はダッシュボードが一度に描画する集計済み状態です。
@@ -56,12 +59,15 @@ type Snapshot struct {
 type Summary struct {
 	TotalEvents      int     `json:"totalEvents"`
 	RunningTasks     int     `json:"runningTasks"`
+	TimedOutTasks    int     `json:"timedOutTasks"`
 	FailedEvents     int     `json:"failedEvents"`
 	OpenQuestions    int     `json:"openQuestions"`
 	TotalCostUSD     float64 `json:"totalCostUsd"`
 	TotalTokens      int     `json:"totalTokens"`
 	TotalToolCalls   int     `json:"totalToolCalls"`
 	LastEventMessage string  `json:"lastEventMessage,omitempty"`
+	// RunningTimeoutMinutes は判定に使った閾値です。0はタイムアウト判定なしを表します。
+	RunningTimeoutMinutes int `json:"runningTimeoutMinutes"`
 }
 
 // NewEvent は作成時刻とIDをUTCで揃えて、保存形式を安定させます。

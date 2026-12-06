@@ -119,11 +119,12 @@ export AGENT_MONITOR_AGENT=codex
 export AGENT_MONITOR_API_URL="<監視APIのURL>"
 export AGENT_MONITOR_API_KEY="<エージェント登録用API Key>"
 
-go run ./cmd/agent-monitor --type task --status running --title "Codex作業開始" --agent codex --tools "rg,go test"
+go run ./cmd/agent-monitor --type task --status running --title "Codex作業開始" --agent codex --model "<利用モデル名>" --task-id "<作業ID>" --tools "rg,go test"
 ```
 
 ローカルでは同じ内容を `.agent-monitor.env` に置くと、`cmd/agent-monitor` が起動時に自動で読み込みます。
 ツール詳細は `--tools` または `AGENT_MONITOR_TOOL_NAMES` にカンマ区切りで指定します。
+利用モデルは `--model` または `AGENT_MONITOR_MODEL` で指定し、ライブ履歴の「モデル」に表示します。未指定の古い履歴は「未送信」と表示します。
 
 API KeyはAWS環境作成後、AWS CLIやコンソールから取得し、GitHub Secretsまたはローカルの `.agent-monitor.env` に保存します。値をREADMEやコミットに含めないでください。
 
@@ -223,6 +224,16 @@ CloudFront の対応範囲は LocalStack のエディションとバージョン
 ライブ履歴にはイベント受信時の送信元IPを表示します。CloudFrontで取得したIPは共有値で出所を検証し、送信本文の自己申告IPは採用しません。VPN・NAT利用時は出口IPです。過去のIP未保存イベントは「未取得」と表示します。
 
 各履歴の「削除」から確認後に1件を削除できます。AWSの削除APIはCognito認証が必要で、登録用APIキーだけでは削除できません。削除は全閲覧者に反映され、集計からも除外されます。削除した完了イベントに対応する開始イベントが残る場合は実行中に戻ります。
+
+### 実行中タスクのタイムアウト
+
+実行中のタスクが一定時間更新されない場合、ダッシュボードでは「タイムアウト（強制終了）」として表示し、実行中件数から外します。最終更新は同じ `taskId` を持つ全イベント（tool/test等を含む）の最新時刻で、`taskId` がない場合は開始イベントの時刻です。判定はスナップショット取得時に行い、保存データは書き換えません。後から完了イベントが届けば、その状態が優先されます。
+
+- 既定値: 120分。`0` で無効、不正値や負数は既定値に戻ります。
+- ローカル: `AGENT_MONITOR_RUNNING_TIMEOUT_MINUTES` をサーバー起動時に指定します。
+- AWS: CDK context `runningTimeoutMinutes` または環境変数 `AGENT_MONITOR_RUNNING_TIMEOUT_MINUTES` でLambdaの `RUNNING_TIMEOUT_MINUTES` に設定します。通常の `deploy:app` はLambda環境変数を更新しないため、既定値以外にする場合は `npm run deploy` でスタック更新が必要です（未設定時は120分で動作します）。
+
+### 送信元IP機能の初回反映
 
 この機能の初回反映には既存CDKスタックの更新が1回必要です。DELETEメソッド、CloudFrontのIP付与関数、共有値を追加します。通常の `deploy:app` だけでは追加されません。更新後の通常デプロイは従来どおりS3/Lambda更新です。IPは認証済み閲覧者が参照できる保存データとして扱います。
 
