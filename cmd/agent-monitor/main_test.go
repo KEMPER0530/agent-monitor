@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/KEMPER0530/agent-monitor/internal/model"
@@ -113,5 +115,62 @@ func TestApplyUsageDefaultsUsesEnvironmentValues(t *testing.T) {
 	}
 	if event.CostUSD != 0.1234 {
 		t.Fatalf("costUsd = %f", event.CostUSD)
+	}
+}
+
+// --model は明示値、AGENT_MONITOR_MODEL、エージェント設定ファイルの順で決まります。
+func TestResolveModel(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("# comment\nmodel = \"gpt-codex-test\" # default\n\n[profiles.fast]\nmodel = \"other\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude", "settings.json"), []byte(`{"model":"claude-test"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_MONITOR_MODEL", "")
+	t.Setenv("ANTHROPIC_MODEL", "")
+	t.Setenv("CODEX_HOME", "")
+
+	cases := []struct{ value, agent, want string }{
+		{"explicit", "codex", "explicit"},
+		{"auto", "codex", "gpt-codex-test"},
+		{"", "codex", "gpt-codex-test"},
+		{"auto", "claude", "claude-test"},
+	}
+	for _, c := range cases {
+		if got := resolveModel(c.value, c.agent, home); got != c.want {
+			t.Fatalf("resolveModel(%q, %q) = %q, want %q", c.value, c.agent, got, c.want)
+		}
+	}
+	t.Setenv("AGENT_MONITOR_MODEL", "from-env")
+	if got := resolveModel("auto", "codex", home); got != "from-env" {
+		t.Fatalf("env model = %q", got)
+	}
+	t.Setenv("AGENT_MONITOR_MODEL", "")
+	if got := resolveModel("auto", "codex", t.TempDir()); got != "" {
+		t.Fatalf("missing config model = %q", got)
+	}
+}
+
+// コメント直前の空白有無やリテラル文字列でも、モデル名だけを取り出します。
+func TestTomlStringValue(t *testing.T) {
+	cases := map[string]string{
+		`"gpt-a"# default`: "gpt-a",
+		"\"gpt-b\"\t# tab": "gpt-b",
+		`'gpt-c'#x`:        "gpt-c",
+		`"gpt-#d" # hash`:  "gpt-#d",
+		`"a\"b"`:           `a"b`,
+		`"unterminated`:    "",
+	}
+	for input, want := range cases {
+		if got := tomlStringValue(input); got != want {
+			t.Fatalf("tomlStringValue(%q) = %q, want %q", input, got, want)
+		}
 	}
 }

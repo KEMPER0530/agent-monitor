@@ -119,12 +119,12 @@ export AGENT_MONITOR_AGENT=codex
 export AGENT_MONITOR_API_URL="<監視APIのURL>"
 export AGENT_MONITOR_API_KEY="<エージェント登録用API Key>"
 
-go run ./cmd/agent-monitor --type task --status running --title "Codex作業開始" --agent codex --model "<利用モデル名>" --task-id "<作業ID>" --tools "rg,go test"
+go run ./cmd/agent-monitor --type task --status running --title "Codex作業開始" --agent codex --model auto --task-id "<作業ID>" --tools "rg,go test"
 ```
 
 ローカルでは同じ内容を `.agent-monitor.env` に置くと、`cmd/agent-monitor` が起動時に自動で読み込みます。
 ツール詳細は `--tools` または `AGENT_MONITOR_TOOL_NAMES` にカンマ区切りで指定します。
-利用モデルは `--model` または `AGENT_MONITOR_MODEL` で指定し、ライブ履歴の「モデル」に表示します。未指定の古い履歴は「未送信」と表示します。
+利用モデルは `--model` で指定し、ライブ履歴の「モデル」に表示します。既定値の `auto` は `AGENT_MONITOR_MODEL`、次に Codex の `~/.codex/config.toml` または Claude Code の `~/.claude/settings.json` の `model` を使います。未指定の古い履歴は「未送信」と表示します。
 
 API KeyはAWS環境作成後、AWS CLIやコンソールから取得し、GitHub Secretsまたはローカルの `.agent-monitor.env` に保存します。値をREADMEやコミットに含めないでください。
 
