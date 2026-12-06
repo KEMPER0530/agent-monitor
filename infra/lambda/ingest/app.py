@@ -2,8 +2,10 @@ import json
 import ipaddress
 import hmac
 import os
+import re
 import time
 import uuid
+from datetime import datetime, timezone
 from decimal import Decimal
 
 import boto3
@@ -12,6 +14,8 @@ from boto3.dynamodb.conditions import Key
 
 ENDPOINT_URL = os.environ.get("LOCALSTACK_ENDPOINT") or None
 DEFAULT_AGENT = os.environ.get("DEFAULT_AGENT", "codex")
+# 実行中タスクを強制終了扱いにするまでの無更新時間（分）。Go版の既定値と揃えます。
+DEFAULT_RUNNING_TIMEOUT_MINUTES = 120
 
 
 # DynamoDBリソースはLambdaの実行環境で再利用し、コールドスタート後の接続作成を減らします。
@@ -53,6 +57,7 @@ def create_event(event):
         "message": payload.get("message", ""),
         "agent": agent_key,
         "agentLabel": payload.get("agent", agent_key),
+        "model": str(payload.get("model") or "").strip()[:200],
         "taskId": payload.get("taskId", ""),
         "sourceIp": source_ip(event),
         "costUsd": Decimal(str(payload.get("costUsd", 0))),
@@ -108,10 +113,16 @@ def get_snapshot(event):
     events = [normalize(item) for item in result.get("Items", [])]
     latest_tasks = latest_task_events(events)
     latest_questions = latest_question_events(events)
+    timeout_minutes = running_timeout_minutes()
+    timed_out_keys = apply_running_timeout(events, latest_tasks, time.time(), timeout_minutes)
     summary = {
         "agent": agent_key,
         "totalEvents": len(events),
-        "runningTasks": sum(1 for item in latest_tasks.values() if item["status"] == "running"),
+        "runningTasks": sum(
+            1 for key, item in latest_tasks.items() if item["status"] == "running" and key not in timed_out_keys
+        ),
+        "timedOutTasks": len(timed_out_keys),
+        "runningTimeoutMinutes": timeout_minutes,
         "failedEvents": sum(1 for item in events if item["status"] == "failed"),
         "openQuestions": sum(1 for item in latest_questions.values() if item["status"] != "success"),
         "totalCostUsd": sum(float(item.get("costUsd", 0)) for item in events),
@@ -141,6 +152,59 @@ def latest_task_events(events):
         if task_key:
             latest[task_key] = item
     return latest
+
+
+# running_timeout_minutes は環境変数の分数を読みます。0は無効、不正値や負数は既定値に戻します。
+def running_timeout_minutes():
+    value = (os.environ.get("RUNNING_TIMEOUT_MINUTES") or "").strip()
+    if not value:
+        return DEFAULT_RUNNING_TIMEOUT_MINUTES
+    try:
+        minutes = int(value)
+    except ValueError:
+        return DEFAULT_RUNNING_TIMEOUT_MINUTES
+    return minutes if minutes >= 0 else DEFAULT_RUNNING_TIMEOUT_MINUTES
+
+
+# apply_running_timeout は保存データを変えずに、更新が途絶えた実行中タスクへtimedOutを付けます。
+# 最終更新は同じtaskIdを持つ全イベントの最新createdAtです。taskIdなしは開始イベント自身の時刻です。
+def apply_running_timeout(events, latest_tasks, now_seconds, timeout_minutes):
+    last_activity = {}
+    for item in events:
+        task_id = item.get("taskId")
+        created = parse_time(item.get("createdAt"))
+        if task_id and created is not None and created > last_activity.get(task_id, float("-inf")):
+            last_activity[task_id] = created
+
+    timed_out = set()
+    if timeout_minutes > 0:
+        for key, item in latest_tasks.items():
+            if item["status"] != "running":
+                continue
+            last = last_activity.get(key, parse_time(item.get("createdAt")))
+            # 時刻が読めないイベントは誤って終了扱いにしないよう対象外にします。
+            if last is not None and now_seconds - last > timeout_minutes * 60:
+                timed_out.add(key)
+
+    for item in events:
+        key = item.get("taskId") or item["id"]
+        item["timedOut"] = item["type"] == "task" and item["status"] == "running" and key in timed_out
+    return timed_out
+
+
+# parse_time はGoのRFC3339Nano（ナノ秒）やZ表記も含めてUNIX秒へ変換します。
+def parse_time(value):
+    if not isinstance(value, str) or not value:
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
 
 
 # latest_question_events は回答済みの質問を未対応件数に残さないよう最新状態へ畳み込みます。
@@ -201,6 +265,7 @@ def normalize(item):
         "message": item.get("message", ""),
         "agent": item.get("agent", ""),
         "agentLabel": item.get("agentLabel", item.get("agent", "")),
+        "model": item.get("model", ""),
         "taskId": item.get("taskId", ""),
         "costUsd": float(item.get("costUsd", 0)),
         "tokens": int(item.get("tokens", 0)),

@@ -35,6 +35,7 @@ func main() {
 	title := flag.String("title", "", "event title")
 	message := flag.String("message", "", "event message")
 	agent := flag.String("agent", envOrDefault("AGENT_MONITOR_AGENT", "codex"), "agent name: codex or claude")
+	modelName := flag.String("model", os.Getenv("AGENT_MONITOR_MODEL"), "model name used by the agent (e.g. gpt-5-codex, claude-opus-5-5)")
 	taskID := flag.String("task-id", "", "task id")
 	tokens := flag.Int("tokens", 0, "used tokens")
 	toolCalls := flag.Int("tool-calls", 0, "tool call count")
@@ -51,6 +52,7 @@ func main() {
 	event := model.NewEvent(model.EventType(*eventType), model.Status(*status), *title)
 	event.Message = *message
 	event.Agent = *agent
+	event.Model = strings.TrimSpace(*modelName)
 	event.TaskID = *taskID
 	event.Tokens = *tokens
 	event.ToolCalls = *toolCalls
@@ -58,7 +60,9 @@ func main() {
 	event.CostUSD = *costUSD
 	applyUsageDefaults(&event)
 
-	if err := store.NewJSONLStore(cfg.DataDir).Append(event); err != nil {
+	eventStore := store.NewJSONLStore(cfg.DataDir)
+	eventStore.SetRunningTimeout(cfg.RunningTimeout)
+	if err := eventStore.Append(event); err != nil {
 		log.Fatal(err)
 	}
 	if err := postRemote(event); err != nil {

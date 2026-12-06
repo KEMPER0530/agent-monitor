@@ -89,6 +89,8 @@ export class AgentMonitorStack extends cdk.Stack {
         CODEX_MONITOR_ENABLED: "true",
         CLAUDE_MONITOR_ENABLED: "true",
         DEFAULT_AGENT: "codex",
+        // 実行中タスクを強制終了扱いにするまでの無更新時間（分）。0で無効です。
+        RUNNING_TIMEOUT_MINUTES: configValue("runningTimeoutMinutes", "AGENT_MONITOR_RUNNING_TIMEOUT_MINUTES", "120")!,
         LOCALSTACK_ENDPOINT: isLocalStack ? "http://host.docker.internal:4566" : "",
       },
     });

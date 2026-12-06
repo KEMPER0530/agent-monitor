@@ -566,6 +566,11 @@ dd {
   background: var(--red);
 }
 
+/* タイムアウトは保存値ではなく表示上の強制終了なので、失敗と区別できる色にします。 */
+.event.timeout .event-rail {
+  background: var(--orange);
+}
+
 .event-head {
   display: grid;
   gap: 8px;

@@ -100,6 +100,8 @@ func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request) {
 	if ip := net.ParseIP(host); ip != nil {
 		event.SourceIP = ip.String()
 	}
+	// タイムアウトは集計時の判定結果なので、送信側の値は保存しません。
+	event.TimedOut = false
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = model.NewEvent(event.Type, event.Status, event.Title).CreatedAt
 	}

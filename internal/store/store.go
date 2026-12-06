@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/KEMPER0530/agent-monitor/internal/config"
 	"github.com/KEMPER0530/agent-monitor/internal/model"
 )
 
@@ -25,13 +26,21 @@ type EventStore interface {
 
 // JSONLStore はMVP用のファイルベース永続化です。
 type JSONLStore struct {
-	dir string
-	mu  sync.Mutex
+	dir            string
+	runningTimeout time.Duration
+	mu             sync.Mutex
 }
 
 // NewJSONLStore は保存ディレクトリだけを受け取り、呼び出し側を単純に保ちます。
 func NewJSONLStore(dir string) *JSONLStore {
-	return &JSONLStore{dir: dir}
+	return &JSONLStore{dir: dir, runningTimeout: config.DefaultRunningTimeout}
+}
+
+// SetRunningTimeout は実行中タスクを強制終了扱いにするまでの無更新時間を設定します。0で無効です。
+func (s *JSONLStore) SetRunningTimeout(timeout time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runningTimeout = timeout
 }
 
 // Append はJSONLへ追記し、ダッシュボード用のstate.jsonも更新します。
@@ -109,11 +118,13 @@ func (s *JSONLStore) List() ([]model.Event, error) {
 
 // Snapshot は現在のイベント列からUI向け集計を作ります。
 func (s *JSONLStore) Snapshot() (model.Snapshot, error) {
-	events, err := s.List()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	events, err := s.listLocked()
 	if err != nil {
 		return model.Snapshot{}, err
 	}
-	return BuildSnapshot(events), nil
+	return BuildSnapshotAt(events, time.Now().UTC(), s.runningTimeout), nil
 }
 
 // listLocked は呼び出し元がmutexを持っている前提の読み込み処理です。
@@ -152,7 +163,7 @@ func (s *JSONLStore) writeStateLocked() error {
 	if err != nil {
 		return err
 	}
-	snapshot := BuildSnapshot(events)
+	snapshot := BuildSnapshotAt(events, time.Now().UTC(), s.runningTimeout)
 	encoded, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return err
@@ -160,12 +171,26 @@ func (s *JSONLStore) writeStateLocked() error {
 	return os.WriteFile(filepath.Join(s.dir, "state.json"), encoded, 0644)
 }
 
-// BuildSnapshot は保存層に依存しない集計ロジックとしてテストしやすくしています。
+// BuildSnapshot は既定のタイムアウトで現在時刻のスナップショットを作ります。
 func BuildSnapshot(events []model.Event) model.Snapshot {
-	summary := model.Summary{TotalEvents: len(events)}
+	return BuildSnapshotAt(events, time.Now().UTC(), config.DefaultRunningTimeout)
+}
+
+// BuildSnapshotAt は保存層に依存しない集計ロジックです。
+// 実行中タスクの最終更新（同じtaskIdの全イベントの最新時刻）からtimeoutを超えたものは、
+// 保存データを書き換えずに「タイムアウト（強制終了）」として集計・表示します。timeout<=0で無効です。
+func BuildSnapshotAt(events []model.Event, now time.Time, timeout time.Duration) model.Snapshot {
+	summary := model.Summary{TotalEvents: len(events), RunningTimeoutMinutes: int(timeout / time.Minute)}
+	if timeout < 0 {
+		summary.RunningTimeoutMinutes = 0
+	}
 	latestTasks := map[string]model.Event{}
 	latestQuestions := map[string]model.Event{}
+	lastActivity := map[string]time.Time{}
 	for _, event := range events {
+		if event.TaskID != "" && event.CreatedAt.After(lastActivity[event.TaskID]) {
+			lastActivity[event.TaskID] = event.CreatedAt
+		}
 		if event.Status == model.StatusFailed {
 			summary.FailedEvents++
 		}
@@ -198,10 +223,36 @@ func BuildSnapshot(events []model.Event) model.Snapshot {
 			summary.LastEventMessage = event.Title
 		}
 	}
-	for _, event := range latestTasks {
-		if event.Status == model.StatusRunning {
-			summary.RunningTasks++
+	timedOutKeys := map[string]bool{}
+	for key, event := range latestTasks {
+		if event.Status != model.StatusRunning {
+			continue
 		}
+		last, ok := lastActivity[key]
+		if !ok {
+			last = event.CreatedAt
+		}
+		if timeout > 0 && now.Sub(last) > timeout {
+			timedOutKeys[key] = true
+			summary.TimedOutTasks++
+			continue
+		}
+		summary.RunningTasks++
+	}
+	// 呼び出し元のスライスを変更しないよう、判定結果はコピーへ付与します。
+	result := make([]model.Event, len(events))
+	copy(result, events)
+	for i := range result {
+		event := &result[i]
+		event.TimedOut = false
+		if event.Type != model.EventTask || event.Status != model.StatusRunning {
+			continue
+		}
+		key := event.TaskID
+		if key == "" {
+			key = event.ID
+		}
+		event.TimedOut = timedOutKeys[key]
 	}
 	for _, event := range latestQuestions {
 		if event.Status != model.StatusSuccess {
@@ -211,6 +262,6 @@ func BuildSnapshot(events []model.Event) model.Snapshot {
 	return model.Snapshot{
 		GeneratedAt: time.Now().UTC(),
 		Summary:     summary,
-		Events:      events,
+		Events:      result,
 	}
 }

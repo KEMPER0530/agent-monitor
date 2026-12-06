@@ -116,3 +116,28 @@ func TestSameOriginEventAccepted(t *testing.T) {
 		t.Fatalf("status = %d", rec.Code)
 	}
 }
+
+// APIで受け取ったモデル名を保存・返却し、送信側のtimedOutは信用しません。
+func TestPostEventKeepsModelAndIgnoresTimedOut(t *testing.T) {
+	server := NewServer(store.NewJSONLStore(t.TempDir()), "testdata")
+	req := httptest.NewRequest(http.MethodPost, "/api/events", strings.NewReader(`{"type":"tool","status":"info","title":"Example","model":"claude-opus-5-5","timedOut":true}`))
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatal(rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	server.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/snapshot", nil))
+	var body struct {
+		Events []struct {
+			Model    string `json:"model"`
+			TimedOut bool   `json:"timedOut"`
+		}
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Events) != 1 || body.Events[0].Model != "claude-opus-5-5" || body.Events[0].TimedOut {
+		t.Fatalf("snapshot: %s", rec.Body.String())
+	}
+}
