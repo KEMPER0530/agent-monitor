@@ -287,13 +287,41 @@ func codexConfigModel(path string) string {
 		if !found || strings.TrimSpace(key) != "model" {
 			continue
 		}
-		value = strings.TrimSpace(value)
-		if hash := strings.Index(value, " #"); hash >= 0 {
-			value = strings.TrimSpace(value[:hash])
-		}
-		return strings.Trim(value, `"'`)
+		return tomlStringValue(strings.TrimSpace(value))
 	}
 	return ""
+}
+
+// tomlStringValue はTOMLの基本文字列/リテラル文字列を取り出し、直後のコメントは空白の有無に関係なく無視します。
+func tomlStringValue(value string) string {
+	switch {
+	case strings.HasPrefix(value, `"`):
+		var b strings.Builder
+		for i := 1; i < len(value); i++ {
+			switch value[i] {
+			case '\\':
+				if i+1 < len(value) {
+					i++
+					b.WriteByte(value[i])
+				}
+			case '"':
+				return b.String()
+			default:
+				b.WriteByte(value[i])
+			}
+		}
+		return ""
+	case strings.HasPrefix(value, "'"):
+		if end := strings.Index(value[1:], "'"); end >= 0 {
+			return value[1 : end+1]
+		}
+		return ""
+	default:
+		if hash := strings.Index(value, "#"); hash >= 0 {
+			value = value[:hash]
+		}
+		return strings.TrimSpace(value)
+	}
 }
 
 // claudeSettingsModel はClaude Codeのsettings.jsonにあるmodel設定を読みます。

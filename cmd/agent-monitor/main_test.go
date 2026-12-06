@@ -157,3 +157,20 @@ func TestResolveModel(t *testing.T) {
 		t.Fatalf("missing config model = %q", got)
 	}
 }
+
+// コメント直前の空白有無やリテラル文字列でも、モデル名だけを取り出します。
+func TestTomlStringValue(t *testing.T) {
+	cases := map[string]string{
+		`"gpt-a"# default`: "gpt-a",
+		"\"gpt-b\"\t# tab": "gpt-b",
+		`'gpt-c'#x`:        "gpt-c",
+		`"gpt-#d" # hash`:  "gpt-#d",
+		`"a\"b"`:           `a"b`,
+		`"unterminated`:    "",
+	}
+	for input, want := range cases {
+		if got := tomlStringValue(input); got != want {
+			t.Fatalf("tomlStringValue(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
