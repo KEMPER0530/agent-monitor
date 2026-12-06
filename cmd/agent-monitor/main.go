@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"flag"
@@ -35,7 +36,7 @@ func main() {
 	title := flag.String("title", "", "event title")
 	message := flag.String("message", "", "event message")
 	agent := flag.String("agent", envOrDefault("AGENT_MONITOR_AGENT", "codex"), "agent name: codex or claude")
-	modelName := flag.String("model", os.Getenv("AGENT_MONITOR_MODEL"), "model name used by the agent (e.g. gpt-5-codex, claude-opus-5-5)")
+	modelName := flag.String("model", "auto", "model name used by the agent. auto: AGENT_MONITOR_MODEL, then Codex/Claude Code settings")
 	taskID := flag.String("task-id", "", "task id")
 	tokens := flag.Int("tokens", 0, "used tokens")
 	toolCalls := flag.Int("tool-calls", 0, "tool call count")
@@ -52,7 +53,8 @@ func main() {
 	event := model.NewEvent(model.EventType(*eventType), model.Status(*status), *title)
 	event.Message = *message
 	event.Agent = *agent
-	event.Model = strings.TrimSpace(*modelName)
+	home, _ := os.UserHomeDir()
+	event.Model = resolveModel(*modelName, *agent, home)
 	event.TaskID = *taskID
 	event.Tokens = *tokens
 	event.ToolCalls = *toolCalls
@@ -248,4 +250,63 @@ func envFloat(key string, fallback float64) float64 {
 		return fallback
 	}
 	return value
+}
+
+// resolveModel は明示指定を優先し、auto/空なら環境変数、最後にエージェントの設定ファイルから利用モデルを補います。
+func resolveModel(value string, agent string, home string) string {
+	if model := strings.TrimSpace(value); model != "" && !strings.EqualFold(model, "auto") {
+		return model
+	}
+	if model := strings.TrimSpace(os.Getenv("AGENT_MONITOR_MODEL")); model != "" && !strings.EqualFold(model, "auto") {
+		return model
+	}
+	if strings.Contains(strings.ToLower(agent), "claude") {
+		if model := strings.TrimSpace(os.Getenv("ANTHROPIC_MODEL")); model != "" {
+			return model
+		}
+		return claudeSettingsModel(filepath.Join(home, ".claude", "settings.json"))
+	}
+	codexHome := envOrDefault("CODEX_HOME", filepath.Join(home, ".codex"))
+	return codexConfigModel(filepath.Join(codexHome, "config.toml"))
+}
+
+// codexConfigModel はCodexのconfig.tomlから最上位の model = "..." だけを読みます（profile内の値は対象外）。
+func codexConfigModel(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "[") {
+			return ""
+		}
+		key, value, found := strings.Cut(line, "=")
+		if !found || strings.TrimSpace(key) != "model" {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if hash := strings.Index(value, " #"); hash >= 0 {
+			value = strings.TrimSpace(value[:hash])
+		}
+		return strings.Trim(value, `"'`)
+	}
+	return ""
+}
+
+// claudeSettingsModel はClaude Codeのsettings.jsonにあるmodel設定を読みます。
+func claudeSettingsModel(path string) string {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var settings struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(content, &settings) != nil {
+		return ""
+	}
+	return strings.TrimSpace(settings.Model)
 }
