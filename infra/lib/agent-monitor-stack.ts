@@ -170,8 +170,11 @@ export class AgentMonitorStack extends cdk.Stack {
       autoDeleteObjects: isLocalStack,
     });
 
-    const originAccessIdentity = new cloudfront.OriginAccessIdentity(this, "DashboardOai");
-    siteBucket.grantRead(originAccessIdentity);
+    // 無料の料金プランはOAI非対応のため、OACでS3へ接続します（バケットポリシーは自動付与）。
+    // LocalStackはOAC未対応の場合があるため、従来の接続のままにします。
+    const siteOrigin = isLocalStack
+      ? new origins.S3Origin(siteBucket)
+      : origins.S3BucketOrigin.withOriginAccessControl(siteBucket);
 
     // CloudFrontの独自ドメインにはus-east-1のACM証明書が必要です。
     const hostedZone = isLocalStack ? undefined : route53.HostedZone.fromLookup(this, "HostedZone", { domainName: zoneName });
@@ -198,8 +201,14 @@ export class AgentMonitorStack extends cdk.Stack {
             certificate,
           }
         : {}),
+      // CloudFront無料プランに紐づくWAFです。外すとデプロイに失敗します。
+      ...(isLocalStack
+        ? {}
+        : {
+            webAclId: `arn:aws:wafv2:us-east-1:${cdk.Aws.ACCOUNT_ID}:global/webacl/s3-agent-monitor-free-acl/32ed2bb5-c4e1-4e40-aafe-804863beead7`,
+          }),
       defaultBehavior: {
-        origin: new origins.S3Origin(siteBucket, { originAccessIdentity }),
+        origin: siteOrigin,
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
       },
       additionalBehaviors: {
